@@ -2,9 +2,10 @@
 
 Extensión personalizada para conectar **VS Code** (y **WSL Remote**) con tu servidor de **T3 Code** usando exclusivamente el endpoint oficial **MCP Streamable HTTP (`/mcp`)** y **OAuth 2.1 (PKCE)**.
 
-## Qué incluye (v0.2.0)
+## Qué incluye (v0.3.0)
 
 - **Chat lateral estilo Copilot (`T3 Code` en la barra de actividad)**:
+  - **Botones de prompts configurables (para reuniones)**: píldoras de un clic encima del compositor con prompts predefinidos (*Resumen reunión*, *Explicar pantalla*, *Checklist demo*, *Tarea de reunión*) + asistente visual (`⚙`) para crear, editar, eliminar o restaurar tus propios botones.
   - **Tres vistas integradas (`Hilos | Chat | Act`)**:
     - **Hilos**: chats separados automáticamente en **`Working`**, **`Completados`** y **`Settled`**, con filtros rápidos y botón **Settle / Reabrir** en un clic.
     - **Chat**: conversación agrupada por turno con píldora colapsable de pasos ejecutados, renderizado Markdown, bloques de código con **Copiar** e **Insertar** en el editor, y enlaces clicables a archivos y líneas.
@@ -25,11 +26,11 @@ Extensión personalizada para conectar **VS Code** (y **WSL Remote**) con tu ser
 
 ## Instalación rápida (desde Releases)
 
-1. Descarga el archivo **`t3-vscode-quick-0.2.0.vsix`** desde la página de [Releases](https://github.com/koregfx/t3-vscode/releases/latest).
+1. Descarga el archivo **`t3-vscode-quick-0.3.0.vsix`** desde la página de [Releases](https://github.com/koregfx/t3-vscode/releases/latest).
 2. Instálalo en VS Code:
    - **Por terminal**:
      ```bash
-     code --install-extension t3-vscode-quick-0.2.0.vsix
+     code --install-extension t3-vscode-quick-0.3.0.vsix
      ```
      > **Nota para WSL:** si trabajas sobre WSL Remote, ejecuta ese comando dentro de la terminal de **WSL** para que se instale directamente en tu VS Code Server de WSL.
    - **Desde la interfaz**: abre **Extensions** (`Ctrl+Shift+X`) → menú `...` (arriba a la derecha) → **Install from VSIX…** y selecciona el archivo descargado.
@@ -67,11 +68,52 @@ Cada persona conecta su propia instancia o cuenta de T3 Code:
 | Atajo | Mac | Acción |
 | --- | --- | --- |
 | `Ctrl+Alt+T` | `Cmd+Alt+T` | Abrir menú **Acción rápida T3** |
+| `Ctrl+Alt+P` | `Cmd+Alt+P` | Lanzar **Botón de prompt** preconfigurado |
 | `Ctrl+Alt+L` | `Cmd+Alt+L` | Abrir / enfocar chat lateral |
 | `Ctrl+Alt+S` | `Cmd+Alt+S` | Enviar selección a un hilo T3 |
 | `Ctrl+Alt+N` | `Cmd+Alt+N` | Nuevo hilo T3 |
 
+## Botones de prompts configurables (para reuniones)
+
+Encima del compositor verás botones rápidos listos para usar en directo durante una reunión (también accesibles con **`Ctrl+Alt+P`**):
+
+- **Por defecto incluye 4 botones**: *Resumen reunión*, *Explicar pantalla*, *Checklist demo* y *Tarea de reunión*.
+- **Personalización sin editar JSON**: pulsa el icono de engranaje al final de la fila de botones (o ejecuta **`T3 Code: Configurar botones de prompts`**) para crear, editar, lanzar, borrar o restaurar botones mediante un asistente paso a paso.
+- **Variables disponibles** en `prompt` y `title`: `{{input}}` (texto rápido que introduces al pulsar), `{{file}}` (archivo activo), `{{branch}}` (rama actual) y `{{workspace}}` (nombre del workspace).
+- **Modos de ejecución (`mode`)**:
+  - `new_thread`: crea un hilo nuevo en el proyecto actual y envía el prompt al instante.
+  - `current_thread`: lo envía al chat abierto (o crea uno si no hay hilo activo).
+  - `composer`: rellena la caja de texto del chat (y adjunta la selección si `includeSelection: true`) para ajustarlo antes de enviar.
+
+Ejemplo en `settings.json`:
+
+```json
+"t3Code.promptButtons": [
+  {
+    "id": "standup",
+    "label": "Resumen daily",
+    "icon": "list",
+    "mode": "new_thread",
+    "title": "Daily {{workspace}}",
+    "prompt": "Resume en 3 puntos los cambios recientes en {{workspace}} (rama {{branch}}) y qué queda pendiente para hoy."
+  },
+  {
+    "id": "meeting-fix",
+    "label": "Apuntar bug reunión",
+    "icon": "zap",
+    "mode": "new_thread",
+    "askInput": true,
+    "includeSelection": true,
+    "inputPrompt": "¿Qué fallo o ajuste se comentó en la reunión?",
+    "title": "Bug reunión: {{input}}",
+    "prompt": "Durante la reunión surgió esto sobre {{file}}: {{input}}. Analiza la causa y propón la solución."
+  }
+]
+```
+
 ## Configuración (`settings.json`)
+
+- `t3Code.promptButtons`: array de botones predefinidos encima del compositor.
 
 - `t3Code.mcpUrl`: URL del endpoint MCP de T3 Code (opcional si reutilizas `~/.config/t3-nvim`).
 - `t3Code.importNeovimAuth`: reutilizar sesión de `~/.config/t3-nvim` si VS Code no tiene credenciales propias (`true` por defecto).
@@ -98,7 +140,7 @@ npm install
 npm run typecheck
 npm run test
 npm run package
-code --install-extension t3-vscode-quick-0.2.0.vsix
+code --install-extension t3-vscode-quick-0.3.0.vsix
 ```
 
 ## Publicar una nueva versión (Releases)

@@ -29,6 +29,13 @@ export {
   resolveModelSelection,
 } from './mcpProtocol';
 export {
+  buildPromptButtonPayload,
+  DEFAULT_PROMPT_BUTTONS,
+  hasInputPlaceholder,
+  interpolatePromptTemplate,
+  sanitizePromptButtons,
+} from './promptButtonsPure';
+export {
   buildQuickActionMessage,
   computeSafeFence,
   DEFAULT_QUICK_ACTIONS,

@@ -155,6 +155,20 @@ export interface GroupedThreads {
 
 export type ChatViewMode = 'messages' | 'activity' | 'threads';
 
+export type PromptButtonMode = 'new_thread' | 'current_thread' | 'composer';
+
+export interface T3PromptButton {
+  id: string;
+  label: string;
+  prompt: string;
+  icon?: string;
+  mode?: PromptButtonMode;
+  includeSelection?: boolean;
+  askInput?: boolean;
+  inputPrompt?: string;
+  title?: string;
+}
+
 export interface ChatViewStatePayload {
   connection: ConnectionStatus;
   activeThreadId: string | null;
@@ -169,6 +183,7 @@ export interface ChatViewStatePayload {
   runChanges: Record<string, T3ChangedFile[]>;
   threadChangedFiles: T3ChangedFile[];
   favoriteModels: T3FavoriteModel[];
+  promptButtons: T3PromptButton[];
   optimisticMessage: { text: string; sentAt: number } | null;
   awaitingReply: boolean;
   defaultModel: T3ModelSelection | null;
@@ -184,6 +199,8 @@ export type WebviewToExtMessage =
   | { type: 'attachSelection' }
   | { type: 'removeAttachment'; id: string }
   | { type: 'quickAction' }
+  | { type: 'runPromptButton'; id: string }
+  | { type: 'managePromptButtons' }
   | { type: 'pickModel' }
   | { type: 'toggleView' }
   | { type: 'setViewMode'; mode: ChatViewMode }
@@ -205,4 +222,5 @@ export type ExtToWebviewMessage =
   | { type: 'state'; payload: ChatViewStatePayload }
   | { type: 'focusComposer' }
   | { type: 'clearComposer' }
+  | { type: 'setComposerText'; text: string }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; message: string };

@@ -21,6 +21,15 @@ import {
 } from './mcpProtocol';
 import { showFavoriteModelPicker } from './modelPicker';
 import {
+  getConfiguredPromptButtons,
+  showManagePromptButtonsPicker,
+  showRunPromptButtonPicker,
+} from './promptButtonsManager';
+import {
+  buildPromptButtonPayload,
+  hasInputPlaceholder,
+} from './promptButtonsPure';
+import {
   captureEditorContext,
   captureFromTextEditor,
   getConfiguredQuickActions,
@@ -46,6 +55,7 @@ import type {
   T3FavoriteModel,
   T3ModelSelection,
   T3Project,
+  T3PromptButton,
   T3ThreadItem,
   T3ThreadReadResult,
   T3ThreadSummary,
@@ -82,6 +92,7 @@ export class T3Controller implements vscode.Disposable {
   private readonly statusBar: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private readonly stateListeners = new Set<() => void>();
+  private readonly composerTextListeners = new Set<(text: string) => void>();
 
   private connection: ConnectionStatus = {
     configured: false,
@@ -104,6 +115,7 @@ export class T3Controller implements vscode.Disposable {
   private attachments: ComposerAttachment[] = [];
   private favoriteModels: T3FavoriteModel[] = [];
   private removedFavoriteKeys: string[] = [];
+  private promptButtons: T3PromptButton[] = [];
   private runChanges: Record<string, T3ChangedFile[]> = {};
   private threadChangedFiles: T3ChangedFile[] = [];
 
@@ -134,6 +146,7 @@ export class T3Controller implements vscode.Disposable {
       context.globalState.get<T3FavoriteModel[]>(KEY_FAVORITE_MODELS, []);
     this.removedFavoriteKeys =
       context.globalState.get<string[]>(KEY_REMOVED_FAVORITES, []);
+    this.promptButtons = getConfiguredPromptButtons();
 
     this.statusBar = vscode.window.createStatusBarItem(
       vscode.StatusBarAlignment.Right,
@@ -149,6 +162,10 @@ export class T3Controller implements vscode.Disposable {
         this.trackEditor(ev.textEditor)
       ),
       vscode.workspace.onDidChangeConfiguration((ev) => {
+        if (ev.affectsConfiguration('t3Code.promptButtons')) {
+          this.promptButtons = getConfiguredPromptButtons();
+          this.notifyStateChanged();
+        }
         if (
           ev.affectsConfiguration('t3Code.pollIntervalMs') ||
           ev.affectsConfiguration('t3Code.mcpUrl') ||
@@ -176,6 +193,23 @@ export class T3Controller implements vscode.Disposable {
     return new vscode.Disposable(() => {
       this.stateListeners.delete(listener);
     });
+  }
+
+  onDidSetComposerText(listener: (text: string) => void): vscode.Disposable {
+    this.composerTextListeners.add(listener);
+    return new vscode.Disposable(() => {
+      this.composerTextListeners.delete(listener);
+    });
+  }
+
+  private emitComposerText(text: string): void {
+    for (const listener of this.composerTextListeners) {
+      try {
+        listener(text);
+      } catch {
+        // Isolate view listener errors
+      }
+    }
   }
 
   private notifyStateChanged(): void {
@@ -254,6 +288,7 @@ export class T3Controller implements vscode.Disposable {
       d.dispose();
     }
     this.stateListeners.clear();
+    this.composerTextListeners.clear();
   }
 
   getActiveThreadId(): string | null {
@@ -321,6 +356,7 @@ export class T3Controller implements vscode.Disposable {
       runChanges: this.runChanges,
       threadChangedFiles: this.threadChangedFiles,
       favoriteModels: this.favoriteModels,
+      promptButtons: this.promptButtons,
       optimisticMessage: this.optimisticMessage
         ? {
             text: this.optimisticMessage.text,
@@ -1846,6 +1882,117 @@ export class T3Controller implements vscode.Disposable {
     void vscode.window.showInformationMessage(
       'Sesión de T3 Code desconectada en VS Code.'
     );
+  }
+
+  async runPromptButtonById(id: string): Promise<void> {
+    this.promptButtons = getConfiguredPromptButtons();
+    const button = this.promptButtons.find((b) => b.id === id);
+    if (!button) {
+      void vscode.window.showWarningMessage(
+        `No se encontró el botón de prompt "${id}".`
+      );
+      return;
+    }
+    await this.runPromptButton(button);
+  }
+
+  async runPromptButton(button: T3PromptButton): Promise<void> {
+    const mode = button.mode ?? 'new_thread';
+    if (mode !== 'composer' && !(await this.ensureConnectedOrPrompt())) {
+      return;
+    }
+
+    let input: string | undefined;
+    if (button.askInput || hasInputPlaceholder(button.prompt)) {
+      const entered = await vscode.window.showInputBox({
+        title: button.label,
+        prompt: button.inputPrompt || 'Contexto adicional para este prompt',
+        placeHolder: 'Escribe aquí los detalles…',
+      });
+      if (entered === undefined) {
+        return;
+      }
+      input = entered;
+    }
+
+    const needsFile =
+      Boolean(button.includeSelection) ||
+      /\{\{\s*file\s*\}\}/i.test(button.prompt + (button.title ?? ''));
+    const selection = needsFile
+      ? await captureEditorContext(this.lastEditorContext)
+      : null;
+
+    if (button.includeSelection && !selection) {
+      void vscode.window.showWarningMessage(
+        'Abre un archivo o selecciona código para usar este botón.'
+      );
+      return;
+    }
+
+    const activeSummary = this.threads.find(
+      (t) => t.threadId === this.activeThreadId
+    );
+    const branch =
+      this.activeThreadDetail?.thread?.branch ?? activeSummary?.branch ?? null;
+    const workspaceName =
+      vscode.workspace.workspaceFolders?.[0]?.name ?? null;
+
+    const { title, promptText, message } = buildPromptButtonPayload(button, {
+      input,
+      selection,
+      branch,
+      workspaceName,
+    });
+
+    if (mode === 'composer') {
+      if (button.includeSelection && selection) {
+        const label = formatSelectionLocation(selection);
+        const id = `${selection.filepath}:${selection.startLine}-${selection.endLine}`;
+        if (!this.attachments.some((a) => a.id === id)) {
+          this.attachments.push({ id, label, context: selection });
+          this.notifyStateChanged();
+        }
+      }
+      if (this.viewMode === 'threads') {
+        this.viewMode = 'messages';
+        this.notifyStateChanged();
+      }
+      await this.focusChat();
+      this.emitComposerText(promptText);
+      return;
+    }
+
+    if (mode === 'current_thread' && this.activeThreadId) {
+      await this.dispatchMessage(this.activeThreadId, message, {
+        focusChat: true,
+      });
+      return;
+    }
+
+    await this.createNewThread(undefined, title, message);
+  }
+
+  async pickAndRunPromptButton(): Promise<void> {
+    this.promptButtons = getConfiguredPromptButtons();
+    const res = await showRunPromptButtonPicker(this.promptButtons);
+    if (!res) {
+      return;
+    }
+    if (res.openManager) {
+      await this.managePromptButtons();
+      return;
+    }
+    if (res.button) {
+      await this.runPromptButton(res.button);
+    }
+  }
+
+  async managePromptButtons(): Promise<void> {
+    await showManagePromptButtonsPicker(async (btn) => {
+      await this.runPromptButton(btn);
+    });
+    this.promptButtons = getConfiguredPromptButtons();
+    this.notifyStateChanged();
   }
 
   async showStatus(): Promise<void> {

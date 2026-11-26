@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+  buildPromptButtonPayload,
   buildQuickActionMessage,
   classifyThreadBucket,
+  DEFAULT_PROMPT_BUTTONS,
   DEFAULT_QUICK_ACTIONS,
   extractErrorText,
   extractRunFileChanges,
@@ -11,6 +13,8 @@ import {
   formatMultipleAttachmentsMessage,
   formatSelectionMessage,
   groupThreadsByBucket,
+  hasInputPlaceholder,
+  interpolatePromptTemplate,
   isFavoriteModel,
   isSessionError,
   matchWorkspaceProject,
@@ -25,6 +29,7 @@ import {
   renderMarkdown,
   renderUnifiedDiffHtml,
   resolveModelSelection,
+  sanitizePromptButtons,
   splitSelectionContextMessage,
   toggleFavorite,
 } from '../dist/test-lib.mjs';
@@ -336,4 +341,64 @@ test('chatViewProvider source avoids broken Nerd Font glyphs, inline onclick, an
   assert.equal(src.includes('\uE0A0'), false);
   assert.equal(src.includes('onclick='), false);
   assert.match(src, /\.thread-bucket\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+test('promptButtonsPure sanitizes configs, interpolates meeting templates, and builds payloads', () => {
+  assert.equal(DEFAULT_PROMPT_BUTTONS.length, 4);
+  assert.deepEqual(sanitizePromptButtons([]), []);
+
+  const sanitized = sanitizePromptButtons([
+    null,
+    { label: '  ', prompt: 'ignored' },
+    { label: 'Resumen rápido!', prompt: 'Dame resumen de {{workspace}}', mode: 'invalid' },
+    { label: 'Resumen rápido!', prompt: 'Segundo resumen', icon: 'zap', mode: 'composer', includeSelection: true, askInput: true },
+  ]);
+  assert.equal(sanitized.length, 2);
+  assert.equal(sanitized[0].id, 'resumen-rapido');
+  assert.equal(sanitized[0].mode, 'new_thread');
+  assert.equal(sanitized[1].id, 'resumen-rapido-2');
+  assert.equal(sanitized[1].mode, 'composer');
+  assert.equal(sanitized[1].includeSelection, true);
+  assert.equal(sanitized[1].askInput, true);
+
+  assert.equal(hasInputPlaceholder('Tema: {{ input }}'), true);
+  assert.equal(hasInputPlaceholder('Sin variable'), false);
+
+  const interpolated = interpolatePromptTemplate(
+    'Proyecto {{workspace}} en {{branch}} archivo {{file}}: {{input}}',
+    { workspace: 'my-Tutor', branch: 'staging', file: 'src/app.ts', input: 'quitar logs' }
+  );
+  assert.equal(interpolated, 'Proyecto my-Tutor en staging archivo src/app.ts: quitar logs');
+
+  const withPlaceholders = buildPromptButtonPayload(
+    {
+      id: 't1',
+      label: 'Tarea',
+      prompt: 'Revisa {{file}} en {{branch}}: {{input}}',
+      title: 'Reunión: {{input}}',
+      includeSelection: true,
+    },
+    {
+      input: 'revisar permisos',
+      branch: 'main',
+      workspaceName: 'app',
+      selection: {
+        filepath: '/repo/src/roles.ts',
+        relativePath: 'src/roles.ts',
+        startLine: 10,
+        endLine: 15,
+        languageId: 'typescript',
+        text: 'export const role = true;',
+      },
+    }
+  );
+  assert.equal(withPlaceholders.title, 'Reunión: revisar permisos');
+  assert.match(withPlaceholders.promptText, /^Revisa src\/roles\.ts en main: revisar permisos$/);
+  assert.match(withPlaceholders.message, /Contexto desde `src\/roles\.ts:10-15`:/);
+
+  const withoutPlaceholder = buildPromptButtonPayload(
+    { id: 't2', label: 'Simple', prompt: 'Analiza cambios' },
+    { input: 'enfócate en rendimiento' }
+  );
+  assert.equal(withoutPlaceholder.promptText, 'Analiza cambios\n\nenfócate en rendimiento');
 });

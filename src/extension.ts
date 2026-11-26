@@ -69,6 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     controller,
     chatProvider,
+    controller.onDidSetComposerText((text) => chatProvider.setComposerText(text)),
     vscode.workspace.registerTextDocumentContentProvider(
       T3_GIT_HEAD_SCHEME,
       new T3GitHeadContentProvider()
@@ -140,6 +141,12 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('t3Code.status', () =>
       controller.showStatus()
+    ),
+    vscode.commands.registerCommand('t3Code.runPromptButton', () =>
+      controller.pickAndRunPromptButton()
+    ),
+    vscode.commands.registerCommand('t3Code.managePromptButtons', () =>
+      controller.managePromptButtons()
     )
   );
 

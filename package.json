@@ -2,7 +2,7 @@
   "name": "t3-vscode-quick",
   "displayName": "T3 Code",
   "description": "Acciones rápidas y chat lateral estilo Copilot para T3 Code sobre MCP oficial.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "kore",
   "license": "MIT",
   "repository": {
@@ -157,6 +157,18 @@
         "title": "Ver estado de conexión",
         "category": "T3 Code",
         "icon": "$(info)"
+      },
+      {
+        "command": "t3Code.runPromptButton",
+        "title": "Lanzar botón de prompt",
+        "category": "T3 Code",
+        "icon": "$(play)"
+      },
+      {
+        "command": "t3Code.managePromptButtons",
+        "title": "Configurar botones de prompts",
+        "category": "T3 Code",
+        "icon": "$(settings-gear)"
       }
     ],
     "submenus": [
@@ -199,14 +211,19 @@
           "group": "1_config@1"
         },
         {
-          "command": "t3Code.setup",
+          "command": "t3Code.managePromptButtons",
           "when": "view == t3Code.chatView",
           "group": "1_config@2"
         },
         {
-          "command": "t3Code.status",
+          "command": "t3Code.setup",
           "when": "view == t3Code.chatView",
           "group": "1_config@3"
+        },
+        {
+          "command": "t3Code.status",
+          "when": "view == t3Code.chatView",
+          "group": "1_config@4"
         }
       ],
       "editor/context": [
@@ -262,6 +279,11 @@
         "command": "t3Code.newThread",
         "key": "ctrl+alt+n",
         "mac": "cmd+alt+n"
+      },
+      {
+        "command": "t3Code.runPromptButton",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
       }
     ],
     "configuration": {
@@ -287,6 +309,112 @@
           "default": 15000,
           "minimum": 5000,
           "description": "Intervalo en milisegundos para actualizar en segundo plano el estado de los hilos."
+        },
+        "t3Code.promptButtons": {
+          "type": "array",
+          "description": "Botones configurables con prompts predefinidos (ideales para reuniones) que aparecen encima del compositor de chat.",
+          "default": [
+            {
+              "id": "meeting-summary",
+              "label": "Resumen reunión",
+              "icon": "list",
+              "mode": "new_thread",
+              "title": "Resumen para reunión",
+              "prompt": "Genera un resumen ejecutivo claro para presentar en reunión sobre el estado actual de {{workspace}} (rama {{branch}}): qué se ha cambiado, decisiones técnicas clave, riesgos o pendientes y próximos pasos."
+            },
+            {
+              "id": "explain-screen",
+              "label": "Explicar pantalla",
+              "icon": "file",
+              "mode": "current_thread",
+              "includeSelection": true,
+              "prompt": "Resume en 4 puntos claros y comprensibles qué hace este código de {{file}} y qué impacto funcional tiene, pensado para explicarlo en directo en una reunión."
+            },
+            {
+              "id": "demo-checklist",
+              "label": "Checklist demo",
+              "icon": "check",
+              "mode": "new_thread",
+              "title": "Checklist para demo",
+              "prompt": "Prepara un guion breve para hacer demo en reunión de {{workspace}} (rama {{branch}}): pasos exactos para mostrar lo que funciona, puntos clave a destacar y posibles preguntas técnicas."
+            },
+            {
+              "id": "meeting-task",
+              "label": "Tarea de reunión",
+              "icon": "zap",
+              "mode": "new_thread",
+              "askInput": true,
+              "inputPrompt": "¿Qué petición o tema surgió en la reunión?",
+              "title": "Reunión: {{input}}",
+              "prompt": "En contexto de reunión sobre {{workspace}} (rama {{branch}}), analiza y propón un plan concreto (o implementa los cambios si procede) para la siguiente petición:\n\n{{input}}"
+            }
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "prompt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Identificador único del botón (opcional; se genera si falta)."
+              },
+              "label": {
+                "type": "string",
+                "description": "Texto corto visible en el botón."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Plantilla del prompt (admite {{input}}, {{file}}, {{branch}}, {{workspace}})."
+              },
+              "icon": {
+                "type": "string",
+                "enum": [
+                  "sparkle",
+                  "zap",
+                  "list",
+                  "file",
+                  "check",
+                  "diff",
+                  "terminal",
+                  "branch",
+                  "star",
+                  "send"
+                ],
+                "default": "sparkle",
+                "description": "Icono mostrado en el botón."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "new_thread",
+                  "current_thread",
+                  "composer"
+                ],
+                "default": "new_thread",
+                "description": "Cómo se lanza: nuevo hilo, chat actual o rellenando el compositor."
+              },
+              "includeSelection": {
+                "type": "boolean",
+                "default": false,
+                "description": "Si es true, adjunta el código seleccionado o archivo activo del editor."
+              },
+              "askInput": {
+                "type": "boolean",
+                "default": false,
+                "description": "Si es true, pide un texto rápido antes de enviar (sustituye {{input}})."
+              },
+              "inputPrompt": {
+                "type": "string",
+                "description": "Texto de ayuda del cuadro de entrada rápida cuando askInput es true."
+              },
+              "title": {
+                "type": "string",
+                "description": "Título del nuevo hilo cuando mode es new_thread (admite {{input}}, {{file}}, {{branch}}, {{workspace}})."
+              }
+            }
+          }
         },
         "t3Code.customQuickActions": {
           "type": "array",

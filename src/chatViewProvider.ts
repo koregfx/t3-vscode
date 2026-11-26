@@ -13,6 +13,7 @@ import type {
   ExtToWebviewMessage,
   GroupedThreads,
   T3ChangedFile,
+  T3PromptButton,
   T3ThreadItem,
   T3ThreadSummary,
   WebviewToExtMessage,
@@ -53,6 +54,8 @@ const ICONS = {
     '<svg class="t3-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="1.75" y="2.25" width="12.5" height="3" rx="0.75"/><path d="M3 5.25v7.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7.5M6.25 8.5h3.5"/></svg>',
   close:
     '<svg class="t3-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/></svg>',
+  settings:
+    '<svg class="t3-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="2.25"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.15 1.15M11.45 11.45l1.15 1.15M12.6 3.4l-1.15 1.15M4.55 11.45L3.4 12.6"/></svg>',
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -163,6 +166,7 @@ function groupConsecutiveItemsByRun(items: T3ThreadItem[]): ItemGroup[] {
 interface RenderedPayload {
   state: ChatViewStatePayload;
   metaBarHtml: string;
+  promptBarHtml: string;
   chipsHtml: string;
   transcriptHtml: string;
   codeBlocks: string[];
@@ -232,6 +236,10 @@ export class T3ChatViewProvider
 
   focusComposer(): void {
     void this.postRaw({ type: 'focusComposer' });
+  }
+
+  setComposerText(text: string): void {
+    void this.postRaw({ type: 'setComposerText', text });
   }
 
   private async postRaw(msg: ExtToWebviewMessage): Promise<void> {
@@ -310,6 +318,12 @@ export class T3ChatViewProvider
         break;
       case 'quickAction':
         await this.controller.runQuickAction();
+        break;
+      case 'runPromptButton':
+        await this.controller.runPromptButtonById(msg.id);
+        break;
+      case 'managePromptButtons':
+        await this.controller.managePromptButtons();
         break;
       case 'pickModel':
         await this.controller.pickModel(true);
@@ -439,6 +453,35 @@ export class T3ChatViewProvider
     }
 
     return parts.join('');
+  }
+
+  private renderPromptBarHtml(buttons: T3PromptButton[]): string {
+    const items = (buttons ?? []).map((btn) => {
+      const iconName: IconName =
+        btn.icon && Object.prototype.hasOwnProperty.call(ICONS, btn.icon)
+          ? (btn.icon as IconName)
+          : 'sparkle';
+      const tooltip = `${btn.label}: ${truncateInline(btn.prompt, 120)}`;
+      return `<button type="button" class="prompt-pill" data-action="run-prompt-button" data-button-id="${escapeHtml(
+        btn.id
+      )}" title="${escapeHtml(tooltip)}">${renderIcon(
+        iconName,
+        'icon-xs'
+      )}<span>${escapeHtml(btn.label)}</span></button>`;
+    });
+
+    const manageBtn =
+      items.length === 0
+        ? `<button type="button" class="prompt-pill prompt-pill-manage" data-action="manage-prompt-buttons" title="Configurar botones de prompts">${renderIcon(
+            'plus',
+            'icon-xs'
+          )}<span>Botón de prompt</span></button>`
+        : `<button type="button" class="prompt-pill prompt-pill-manage icon-only" data-action="manage-prompt-buttons" title="Configurar botones de prompts" aria-label="Configurar botones de prompts">${renderIcon(
+            'settings',
+            'icon-xs'
+          )}</button>`;
+
+    return [...items, manageBtn].join('');
   }
 
   private renderChipsHtml(attachments: ComposerAttachment[]): string {
@@ -756,6 +799,10 @@ export class T3ChatViewProvider
       ? 'threads'
       : state.viewMode;
     const metaBarHtml = this.renderMetaBar(state);
+    const promptBarHtml =
+      state.connection.configured && state.connection.authenticated
+        ? this.renderPromptBarHtml(state.promptButtons ?? [])
+        : '';
     const chipsHtml = this.renderChipsHtml(state.attachments);
 
     if (!state.connection.configured || !state.connection.authenticated) {
@@ -780,6 +827,7 @@ export class T3ChatViewProvider
       return {
         state,
         metaBarHtml,
+        promptBarHtml,
         chipsHtml,
         transcriptHtml: html,
         codeBlocks,
@@ -792,6 +840,7 @@ export class T3ChatViewProvider
       return {
         state,
         metaBarHtml,
+        promptBarHtml,
         chipsHtml,
         transcriptHtml: this.renderThreadsView(state),
         codeBlocks,
@@ -895,6 +944,7 @@ export class T3ChatViewProvider
     return {
       state,
       metaBarHtml,
+      promptBarHtml,
       chipsHtml,
       transcriptHtml: parts.join('\n'),
       codeBlocks,
@@ -2375,6 +2425,44 @@ export class T3ChatViewProvider
     background: var(--vscode-sideBar-background);
     flex-shrink: 0;
   }
+  .prompt-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 6px;
+    max-height: 58px;
+    overflow-y: auto;
+  }
+  .prompt-bar:empty { display: none; }
+  .prompt-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.2;
+    border: 1px solid var(--vscode-panel-border);
+    background: var(--vscode-input-background);
+    color: var(--vscode-foreground);
+    max-width: 165px;
+  }
+  .prompt-pill:hover {
+    background: var(--vscode-list-hoverBackground);
+    border-color: var(--vscode-focusBorder);
+  }
+  .prompt-pill span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .prompt-pill-manage {
+    color: var(--vscode-descriptionForeground);
+  }
+  .prompt-pill-manage.icon-only {
+    padding: 3px 6px;
+  }
   .chips-row {
     display: flex;
     flex-wrap: wrap;
@@ -2507,6 +2595,7 @@ export class T3ChatViewProvider
     <div class="transcript" id="transcript"></div>
 
     <div class="composer-wrap">
+      <div class="prompt-bar" id="promptBar"></div>
       <div class="chips-row" id="chipsRow"></div>
       <div class="composer-box">
         <textarea id="composer" rows="1" placeholder="Pregunta a T3 Code o pide cambios… (Enter envía, Shift+Enter salto)"></textarea>
@@ -2529,6 +2618,7 @@ export class T3ChatViewProvider
   const vscode = acquireVsCodeApi();
   const transcriptEl = document.getElementById('transcript');
   const metaBarEl = document.getElementById('metaBar');
+  const promptBarEl = document.getElementById('promptBar');
   const chipsRowEl = document.getElementById('chipsRow');
   const headerDotEl = document.getElementById('headerDot');
   const headerTitleEl = document.getElementById('headerTitle');
@@ -2672,6 +2762,11 @@ export class T3ChatViewProvider
     } else if (action === 'remove-attachment') {
       const id = target.getAttribute('data-id');
       if (id) vscode.postMessage({ type: 'removeAttachment', id });
+    } else if (action === 'run-prompt-button') {
+      const id = target.getAttribute('data-button-id');
+      if (id) vscode.postMessage({ type: 'runPromptButton', id });
+    } else if (action === 'manage-prompt-buttons') {
+      vscode.postMessage({ type: 'managePromptButtons' });
     } else if (
       action === 'login' ||
       action === 'setToken' ||
@@ -2735,6 +2830,12 @@ export class T3ChatViewProvider
       autoResize();
       return;
     }
+    if (msg.type === 'setComposerText') {
+      composerEl.value = msg.text || '';
+      autoResize();
+      composerEl.focus();
+      return;
+    }
     if (msg.type === 'renderedState') {
       const payload = msg.payload;
       const wasNearBottom =
@@ -2747,6 +2848,7 @@ export class T3ChatViewProvider
 
       currentCodeBlocks = payload.codeBlocks || [];
       renderHeaderAndMeta(payload);
+      promptBarEl.innerHTML = payload.promptBarHtml || '';
       chipsRowEl.innerHTML = payload.chipsHtml || '';
 
       transcriptEl.innerHTML = payload.transcriptHtml;
