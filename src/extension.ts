@@ -1,5 +1,9 @@
 import * as vscode from 'vscode';
 import { T3ChatViewProvider } from './chatViewProvider';
+import {
+  T3_GIT_HEAD_SCHEME,
+  T3GitHeadContentProvider,
+} from './gitDiffProvider';
 import { type CredentialStore, McpClient } from './mcpClient';
 import { T3CodeActionProvider } from './quickActions';
 import { T3Controller } from './t3Controller';
@@ -65,6 +69,10 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     controller,
     chatProvider,
+    vscode.workspace.registerTextDocumentContentProvider(
+      T3_GIT_HEAD_SCHEME,
+      new T3GitHeadContentProvider()
+    ),
     vscode.window.registerWebviewViewProvider(
       T3ChatViewProvider.viewType,
       chatProvider,

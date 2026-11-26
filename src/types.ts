@@ -28,6 +28,8 @@ export interface T3ThreadSummary {
   providerInstanceId?: string | null;
   model?: string | null;
   branch?: string | null;
+  worktreePath?: string | null;
+  blockedOnThreadWait?: boolean;
   updatedAt?: string | null;
   createdAt?: string | null;
   pinned?: boolean;
@@ -129,16 +131,44 @@ export interface ConnectionStatus {
   authError: string | null;
 }
 
+export interface T3ChangedFile {
+  path: string;
+  kind: 'modified' | 'added' | 'created' | 'deleted' | 'renamed' | string;
+  additions?: number;
+  deletions?: number;
+  diff?: string;
+  diffTruncated?: boolean;
+}
+
+export interface T3FavoriteModel {
+  provider: string;
+  model: string;
+}
+
+export type ThreadBucket = 'working' | 'completed' | 'settled';
+
+export interface GroupedThreads {
+  working: T3ThreadSummary[];
+  completed: T3ThreadSummary[];
+  settled: T3ThreadSummary[];
+}
+
+export type ChatViewMode = 'messages' | 'activity' | 'threads';
+
 export interface ChatViewStatePayload {
   connection: ConnectionStatus;
   activeThreadId: string | null;
-  viewMode: 'messages' | 'activity';
+  viewMode: ChatViewMode;
   thread: T3ThreadSummary | null;
   items: T3ThreadItem[];
   earlierPosition: number | null;
   recentThreads: T3ThreadSummary[];
+  groupedThreads: GroupedThreads;
   projects: Record<string, T3Project>;
   attachments: ComposerAttachment[];
+  runChanges: Record<string, T3ChangedFile[]>;
+  threadChangedFiles: T3ChangedFile[];
+  favoriteModels: T3FavoriteModel[];
   optimisticMessage: { text: string; sentAt: number } | null;
   awaitingReply: boolean;
   defaultModel: T3ModelSelection | null;
@@ -156,6 +186,8 @@ export type WebviewToExtMessage =
   | { type: 'quickAction' }
   | { type: 'pickModel' }
   | { type: 'toggleView' }
+  | { type: 'setViewMode'; mode: ChatViewMode }
+  | { type: 'toggleSettle'; threadId: string; settled: boolean }
   | { type: 'refresh' }
   | { type: 'interrupt' }
   | { type: 'handlePending' }
@@ -164,6 +196,7 @@ export type WebviewToExtMessage =
   | { type: 'login' }
   | { type: 'setToken' }
   | { type: 'openFile'; file: string; line?: number }
+  | { type: 'openDiff'; file: string; kind?: string }
   | { type: 'openUrl'; url: string }
   | { type: 'copyCode'; code: string }
   | { type: 'insertCode'; code: string };

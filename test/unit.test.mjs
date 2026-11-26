@@ -1,20 +1,32 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   buildQuickActionMessage,
+  classifyThreadBucket,
   DEFAULT_QUICK_ACTIONS,
   extractErrorText,
+  extractRunFileChanges,
   extractToolOutput,
   formatMultipleAttachmentsMessage,
   formatSelectionMessage,
+  groupThreadsByBucket,
+  isFavoriteModel,
   isSessionError,
   matchWorkspaceProject,
+  mergeFavorites,
+  mergeThreadItems,
+  parseCheckpointFiles,
+  parseFileChangeItemPaths,
   parseMcpHttpBody,
   parseSseJsonRpc,
   parseWwwAuthenticateResourceMetadata,
+  partitionModelsByFavorites,
   renderMarkdown,
+  renderUnifiedDiffHtml,
   resolveModelSelection,
   splitSelectionContextMessage,
+  toggleFavorite,
 } from '../dist/test-lib.mjs';
 
 test('renderMarkdown sanitizes XSS and dangerous URI schemes without inline onclick', () => {
@@ -173,4 +185,155 @@ test('mcpProtocol parses SSE, tool outputs, session errors, workspace project ma
     instanceId: 'antigravity',
     model: 'gemini-pro',
   });
+});
+
+test('fileChanges parses checkpoint JSON, file_change paths, merges truncated/full items, and renders safe diff HTML', () => {
+  const checkpoint = parseCheckpointFiles(
+    JSON.stringify([
+      { path: 'src/a.ts', kind: 'modified', additions: 10, deletions: 4 },
+      { path: 'src/b.ts', kind: 'added', additions: 25, deletions: 0 },
+    ])
+  );
+  assert.equal(checkpoint.length, 2);
+  assert.equal(checkpoint[0].path, 'src/a.ts');
+  assert.equal(parseCheckpointFiles('not-json').length, 0);
+
+  const paths = parseFileChangeItemPaths(
+    '/repo/src/a.ts\n/repo/src/c.ts\n/repo/src/a.ts\n',
+    '/repo'
+  );
+  assert.deepEqual(paths, ['src/a.ts', 'src/c.ts']);
+
+  const merged = mergeThreadItems(
+    [
+      {
+        position: 5,
+        itemId: 'm1',
+        runId: 'r1',
+        type: 'assistant_message',
+        text: 'full long message from messages view',
+        textTruncated: false,
+      },
+    ],
+    [
+      {
+        position: 5,
+        itemId: 'm1',
+        runId: 'r1',
+        type: 'assistant_message',
+        text: 'full long',
+        textTruncated: true,
+      },
+      {
+        position: 6,
+        itemId: 'fc1',
+        runId: 'r1',
+        type: 'file_change',
+        text: '/repo/src/c.ts',
+      },
+      {
+        position: 7,
+        itemId: 'cp1',
+        runId: 'r1',
+        type: 'checkpoint',
+        text: JSON.stringify([{ path: 'src/a.ts', kind: 'modified', additions: 3, deletions: 1 }]),
+      },
+    ]
+  );
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].text, 'full long message from messages view');
+
+  const extracted = extractRunFileChanges(merged, '/repo');
+  assert.equal(extracted.byRun.r1.length, 2);
+  assert.deepEqual(
+    extracted.all.map((f) => f.path),
+    ['src/a.ts', 'src/c.ts']
+  );
+
+  const diffHtml = renderUnifiedDiffHtml(
+    '@@ -1,2 +1,2 @@\n-old <script>\n+new line\n ctx'
+  );
+  assert.match(diffHtml, /class="diff-line diff-hunk"/);
+  assert.match(diffHtml, /class="diff-line diff-del".*&lt;script&gt;/);
+  assert.match(diffHtml, /class="diff-line diff-add"/);
+  assert.equal(diffHtml.includes('<script>'), false);
+  assert.equal(diffHtml.includes('onclick='), false);
+});
+
+test('favorites handles seed merging, tombstones, toggling, and capabilities partitioning', () => {
+  const seed = [
+    { provider: 'codex', model: 'gpt-6.1-sol' },
+    { provider: 'antigravity', model: 'gemini-4-neon' },
+  ];
+  const merged = mergeFavorites([], ['codex::gpt-6.1-sol'], seed);
+  assert.deepEqual(merged, [{ provider: 'antigravity', model: 'gemini-4-neon' }]);
+
+  const toggledOn = toggleFavorite(merged, ['codex::gpt-6.1-sol'], {
+    provider: 'codex',
+    model: 'gpt-6.1-sol',
+  });
+  assert.equal(toggledOn.isFavorite, true);
+  assert.equal(toggledOn.favorites.length, 2);
+  assert.equal(toggledOn.removedKeys.includes('codex::gpt-6.1-sol'), false);
+  assert.equal(isFavoriteModel(toggledOn.favorites, 'codex', 'gpt-6.1-sol'), true);
+
+  const toggledOff = toggleFavorite(toggledOn.favorites, toggledOn.removedKeys, {
+    provider: 'antigravity',
+    model: 'gemini-4-neon',
+  });
+  assert.equal(toggledOff.isFavorite, false);
+  assert.equal(toggledOff.removedKeys.includes('antigravity::gemini-4-neon'), true);
+
+  const caps = {
+    providers: [
+      {
+        providerInstanceId: 'codex',
+        driverKind: 'codex',
+        displayName: 'Codex',
+        models: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6.2-sol' }],
+      },
+      {
+        providerInstanceId: 'antigravity',
+        driverKind: 'antigravity',
+        displayName: 'Antigravity',
+        models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }],
+      },
+    ],
+  };
+  const partitioned = partitionModelsByFavorites(caps, toggledOff.favorites);
+  assert.deepEqual(
+    partitioned.favorites.map((m) => m.modelId),
+    ['gpt-6.1-sol']
+  );
+  assert.deepEqual(
+    partitioned.others.map((m) => m.modelId),
+    ['gpt-6.2-sol', 'gemini-4-neon']
+  );
+});
+
+test('threadGrouping separates working, completed, and settled with workspace priority', () => {
+  const threads = [
+    { threadId: 't-set', projectId: 'p1', status: 'completed', settled: true, updatedAt: '2026-11-26T09:00:00Z' },
+    { threadId: 't-run', projectId: 'p2', status: 'running', settled: false, updatedAt: '2026-11-26T08:00:00Z' },
+    { threadId: 't-wait', projectId: 'p1', status: 'waiting', settled: false, updatedAt: '2026-11-26T07:00:00Z' },
+    { threadId: 't-done-other', projectId: 'p2', status: 'completed', settled: false, updatedAt: '2026-11-26T10:00:00Z' },
+    { threadId: 't-done-local', projectId: 'p1', status: 'idle', settled: false, updatedAt: '2026-11-26T06:00:00Z' },
+  ];
+
+  assert.equal(classifyThreadBucket(threads[0]), 'settled');
+  assert.equal(classifyThreadBucket(threads[1]), 'working');
+  assert.equal(classifyThreadBucket(threads[2]), 'working');
+  assert.equal(classifyThreadBucket(threads[3]), 'completed');
+
+  const grouped = groupThreadsByBucket(threads, 'p1');
+  assert.deepEqual(grouped.working.map((t) => t.threadId), ['t-wait', 't-run']);
+  assert.deepEqual(grouped.completed.map((t) => t.threadId), ['t-done-local', 't-done-other']);
+  assert.deepEqual(grouped.settled.map((t) => t.threadId), ['t-set']);
+});
+
+test('chatViewProvider source avoids broken Nerd Font glyphs, inline onclick, and keeps [hidden] bucket rule', () => {
+  const src = readFileSync(new URL('../src/chatViewProvider.ts', import.meta.url), 'utf8');
+  assert.equal(src.includes('\uE0A0'), false);
+  assert.equal(src.includes('onclick='), false);
+  assert.match(src, /\.thread-bucket\[hidden\]\s*\{\s*display:\s*none;/);
 });

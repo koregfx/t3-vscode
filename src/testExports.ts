@@ -1,3 +1,20 @@
+export {
+  favoriteKey,
+  isFavoriteModel,
+  loadT3CodeFavorites,
+  mergeFavorites,
+  partitionModelsByFavorites,
+  toggleFavorite,
+} from './favorites';
+export {
+  extractRunFileChanges,
+  getGitHeadFileContent,
+  getRepoFileDiffs,
+  mergeThreadItems,
+  parseCheckpointFiles,
+  parseFileChangeItemPaths,
+  renderUnifiedDiffHtml,
+} from './fileChanges';
 export { escapeHtml, renderMarkdown } from './markdown';
 export { createReadOnlyNodeStore, McpClient } from './mcpClient';
 export {
@@ -21,3 +38,4 @@ export {
   formatSelectionMessage,
   splitSelectionContextMessage,
 } from './quickActionsPure';
+export { classifyThreadBucket, groupThreadsByBucket } from './threadGrouping';

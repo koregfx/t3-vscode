@@ -2,7 +2,7 @@
   "name": "t3-vscode-quick",
   "displayName": "T3 Code",
   "description": "Acciones rápidas y chat lateral estilo Copilot para T3 Code sobre MCP oficial.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "kore",
   "license": "MIT",
   "engines": {
@@ -268,6 +268,11 @@
           "type": "boolean",
           "default": true,
           "description": "Reutilizar automáticamente la configuración y sesión OAuth de ~/.config/t3-nvim si VS Code no tiene credenciales propias."
+        },
+        "t3Code.importT3Favorites": {
+          "type": "boolean",
+          "default": true,
+          "description": "Importar automáticamente los modelos favoritos desde ~/.t3/userdata/settings.json."
         },
         "t3Code.pollIntervalMs": {
           "type": "number",

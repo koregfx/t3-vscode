@@ -2,13 +2,24 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import {
+  loadT3CodeFavorites,
+  mergeFavorites,
+  toggleFavorite,
+} from './favorites';
+import {
+  extractRunFileChanges,
+  getRepoFileDiffs,
+  mergeThreadItems,
+} from './fileChanges';
+import { openNativeFileDiff } from './gitDiffProvider';
 import { McpAuthError, McpClient } from './mcpClient';
 import {
   ACTIVE_STATUSES,
-  isProviderEnabled,
   matchWorkspaceProject,
   resolveModelSelection,
 } from './mcpProtocol';
+import { showFavoriteModelPicker } from './modelPicker';
 import {
   captureEditorContext,
   captureFromTextEditor,
@@ -16,18 +27,23 @@ import {
 } from './quickActions';
 import {
   buildQuickActionMessage,
-  formatAge,
   formatMultipleAttachmentsMessage,
   formatSelectionLocation,
   formatSelectionMessage,
 } from './quickActionsPure';
+import { groupThreadsByBucket } from './threadGrouping';
+import { showGroupedThreadPicker } from './threadPicker';
 import type {
+  ChatViewMode,
   ChatViewStatePayload,
   ComposerAttachment,
   ConnectionStatus,
+  GroupedThreads,
   QuickActionDef,
   SelectionContext,
   T3Capabilities,
+  T3ChangedFile,
+  T3FavoriteModel,
   T3ModelSelection,
   T3Project,
   T3ThreadItem,
@@ -37,6 +53,8 @@ import type {
 
 const KEY_ACTIVE_THREAD = 't3Code.activeThreadId';
 const KEY_DEFAULT_MODEL = 't3Code.defaultModel';
+const KEY_FAVORITE_MODELS = 't3Code.favoriteModels';
+const KEY_REMOVED_FAVORITES = 't3Code.removedFavoriteKeys';
 
 function sanitizeInline(text: string | null | undefined): string {
   if (!text) {
@@ -53,23 +71,9 @@ function truncateText(text: string, maxChars: number): string {
   return s.slice(0, Math.max(1, maxChars - 1)) + '…';
 }
 
-function statusCodicon(status: string): string {
-  if (ACTIVE_STATUSES.has(status)) {
-    return '$(sync~spin)';
-  }
-  switch (status) {
-    case 'waiting':
-      return '$(warning)';
-    case 'completed':
-      return '$(check)';
-    case 'failed':
-      return '$(error)';
-    case 'interrupted':
-    case 'cancelled':
-      return '$(circle-slash)';
-    default:
-      return '$(circle-outline)';
-  }
+function threadUpdatedMs(thread: T3ThreadSummary): number {
+  const value = Date.parse(thread.updatedAt || '');
+  return Number.isNaN(value) ? 0 : value;
 }
 
 export class T3Controller implements vscode.Disposable {
@@ -96,8 +100,12 @@ export class T3Controller implements vscode.Disposable {
   private prevStatuses = new Map<string, string>();
   private activeThreadId: string | null = null;
   private defaultModel: T3ModelSelection | null = null;
-  private viewMode: 'messages' | 'activity' = 'messages';
+  private viewMode: ChatViewMode = 'messages';
   private attachments: ComposerAttachment[] = [];
+  private favoriteModels: T3FavoriteModel[] = [];
+  private removedFavoriteKeys: string[] = [];
+  private runChanges: Record<string, T3ChangedFile[]> = {};
+  private threadChangedFiles: T3ChangedFile[] = [];
 
   private lastEditorContext: SelectionContext | null = null;
   private lastVisibleEditor: vscode.TextEditor | undefined;
@@ -122,6 +130,10 @@ export class T3Controller implements vscode.Disposable {
       context.globalState.get<string | null>(KEY_ACTIVE_THREAD) ?? null;
     this.defaultModel =
       context.globalState.get<T3ModelSelection | null>(KEY_DEFAULT_MODEL) ?? null;
+    this.favoriteModels =
+      context.globalState.get<T3FavoriteModel[]>(KEY_FAVORITE_MODELS, []);
+    this.removedFavoriteKeys =
+      context.globalState.get<string[]>(KEY_REMOVED_FAVORITES, []);
 
     this.statusBar = vscode.window.createStatusBarItem(
       vscode.StatusBarAlignment.Right,
@@ -140,7 +152,8 @@ export class T3Controller implements vscode.Disposable {
         if (
           ev.affectsConfiguration('t3Code.pollIntervalMs') ||
           ev.affectsConfiguration('t3Code.mcpUrl') ||
-          ev.affectsConfiguration('t3Code.importNeovimAuth')
+          ev.affectsConfiguration('t3Code.importNeovimAuth') ||
+          ev.affectsConfiguration('t3Code.importT3Favorites')
         ) {
           void this.initialize();
         }
@@ -175,7 +188,31 @@ export class T3Controller implements vscode.Disposable {
     }
   }
 
+  async loadFavorites(forceSyncFromT3 = false): Promise<T3FavoriteModel[]> {
+    const saved = this.context.globalState.get<T3FavoriteModel[]>(
+      KEY_FAVORITE_MODELS,
+      []
+    );
+    const removed = forceSyncFromT3
+      ? []
+      : this.context.globalState.get<string[]>(KEY_REMOVED_FAVORITES, []);
+    const importT3 = vscode.workspace
+      .getConfiguration('t3Code')
+      .get<boolean>('importT3Favorites', true);
+    const seed =
+      importT3 || forceSyncFromT3 ? await loadT3CodeFavorites() : [];
+    const merged = mergeFavorites(saved, removed, seed);
+
+    this.favoriteModels = merged;
+    this.removedFavoriteKeys = removed;
+    await this.context.globalState.update(KEY_FAVORITE_MODELS, merged);
+    await this.context.globalState.update(KEY_REMOVED_FAVORITES, removed);
+    this.notifyStateChanged();
+    return merged;
+  }
+
   async initialize(): Promise<void> {
+    await this.loadFavorites(false);
     this.connection = await this.mcp.getStatus();
     this.updateStatusBar();
     this.notifyStateChanged();
@@ -223,8 +260,18 @@ export class T3Controller implements vscode.Disposable {
     return this.activeThreadId;
   }
 
-  getViewMode(): 'messages' | 'activity' {
+  getViewMode(): ChatViewMode {
     return this.viewMode;
+  }
+
+  async setViewMode(mode: ChatViewMode): Promise<void> {
+    this.viewMode = mode;
+    this.notifyStateChanged();
+    if (mode === 'threads') {
+      void this.refreshThreads(true);
+    } else if (this.activeThreadId) {
+      await this.refreshActiveThread(true);
+    }
   }
 
   isActiveThreadBusy(): boolean {
@@ -233,6 +280,19 @@ export class T3Controller implements vscode.Disposable {
     }
     const st = this.activeThreadDetail?.thread?.status;
     return Boolean(st && ACTIVE_STATUSES.has(st));
+  }
+
+  getWorkspaceProjectId(): string | null {
+    return (
+      matchWorkspaceProject(
+        this.getWorkspacePaths(),
+        Array.from(this.projects.values())
+      )?.id ?? null
+    );
+  }
+
+  getGroupedThreads(): GroupedThreads {
+    return groupThreadsByBucket(this.threads, this.getWorkspaceProjectId());
   }
 
   getChatViewState(): ChatViewStatePayload {
@@ -255,8 +315,12 @@ export class T3Controller implements vscode.Disposable {
       items,
       earlierPosition: this.activeThreadDetail?.earlierPosition ?? null,
       recentThreads: this.sortThreadsForWorkspace(this.threads).slice(0, 8),
+      groupedThreads: this.getGroupedThreads(),
       projects: projObj,
       attachments: [...this.attachments],
+      runChanges: this.runChanges,
+      threadChangedFiles: this.threadChangedFiles,
+      favoriteModels: this.favoriteModels,
       optimisticMessage: this.optimisticMessage
         ? {
             text: this.optimisticMessage.text,
@@ -449,12 +513,34 @@ export class T3Controller implements vscode.Disposable {
       if (this.projects.size === 0) {
         await this.fetchProjects();
       }
-      const res = await this.mcp.callTool<{ threads?: T3ThreadSummary[] }>(
-        't3_thread_list',
-        { allProjects: true, limit: 35 }
-      );
+      const [unsettledRes, settledRes] = await Promise.all([
+        this.mcp.callTool<{ threads?: T3ThreadSummary[] }>('t3_thread_list', {
+          allProjects: true,
+          settled: false,
+          limit: 50,
+        }),
+        this.mcp.callTool<{ threads?: T3ThreadSummary[] }>('t3_thread_list', {
+          allProjects: true,
+          settled: true,
+          limit: 40,
+        }),
+      ]);
       this.connection = await this.mcp.getStatus();
-      const threads = Array.isArray(res?.threads) ? res.threads : [];
+
+      const byId = new Map<string, T3ThreadSummary>();
+      for (const t of [
+        ...(Array.isArray(unsettledRes?.threads) ? unsettledRes.threads : []),
+        ...(Array.isArray(settledRes?.threads) ? settledRes.threads : []),
+      ]) {
+        const prev = byId.get(t.threadId);
+        if (!prev || threadUpdatedMs(t) >= threadUpdatedMs(prev)) {
+          byId.set(t.threadId, t);
+        }
+      }
+      const threads = Array.from(byId.values()).sort(
+        (a, b) => threadUpdatedMs(b) - threadUpdatedMs(a)
+      );
+
       this.handleTransitions(threads);
       this.threads = threads;
       this.updateStatusBar();
@@ -485,6 +571,51 @@ export class T3Controller implements vscode.Disposable {
     }
   }
 
+  async toggleSettleThread(
+    threadId: string,
+    settled: boolean
+  ): Promise<GroupedThreads> {
+    await this.mcp.callTool('t3_thread_organize', {
+      threadId,
+      action: settled ? 'settle' : 'unsettle',
+    });
+
+    this.threads = this.threads.map((t) =>
+      t.threadId === threadId ? { ...t, settled } : t
+    );
+    if (this.activeThreadDetail?.thread?.threadId === threadId) {
+      this.activeThreadDetail = {
+        ...this.activeThreadDetail,
+        thread: { ...this.activeThreadDetail.thread, settled },
+      };
+    }
+    this.notifyStateChanged();
+    void this.refreshThreads(true);
+    return this.getGroupedThreads();
+  }
+
+  resolveThreadRepoRoot(thread?: T3ThreadSummary | null): string | null {
+    if (thread?.worktreePath) {
+      return thread.worktreePath;
+    }
+    if (thread?.projectId) {
+      const proj = this.projects.get(thread.projectId);
+      if (proj?.workspaceRoot) {
+        return proj.workspaceRoot;
+      }
+    }
+    return this.getWorkspacePaths()[0] ?? null;
+  }
+
+  async openFileDiff(filePath: string, kind?: string): Promise<void> {
+    const thread =
+      this.activeThreadDetail?.thread ??
+      this.threads.find((t) => t.threadId === this.activeThreadId) ??
+      null;
+    const repoRoot = this.resolveThreadRepoRoot(thread);
+    await openNativeFileDiff(repoRoot, filePath, kind);
+  }
+
   private isOptimisticPresent(items: T3ThreadItem[]): boolean {
     if (!this.optimisticMessage) {
       return false;
@@ -502,6 +633,91 @@ export class T3Controller implements vscode.Disposable {
     return false;
   }
 
+  private async fetchTailPages(
+    threadId: string,
+    view: 'messages' | 'activity',
+    knownItemCount: number,
+    tailWindow: number,
+    limit: number,
+    maxCharsPerItem: number,
+    maxPages: number
+  ): Promise<T3ThreadReadResult> {
+    const initialAfter =
+      knownItemCount > tailWindow
+        ? Math.max(-1, knownItemCount - tailWindow)
+        : undefined;
+
+    let first = await this.mcp.callTool<T3ThreadReadResult>('t3_thread_read', {
+      threadId,
+      view,
+      limit,
+      maxCharsPerItem,
+      ...(initialAfter !== undefined ? { afterPosition: initialAfter } : {}),
+    });
+
+    const totalCount = first?.thread?.itemCount ?? knownItemCount;
+    if (
+      initialAfter === undefined &&
+      totalCount > tailWindow &&
+      (first?.nextPosition ?? -1) < totalCount - tailWindow
+    ) {
+      first = await this.mcp.callTool<T3ThreadReadResult>('t3_thread_read', {
+        threadId,
+        view,
+        limit,
+        maxCharsPerItem,
+        afterPosition: Math.max(-1, totalCount - tailWindow),
+      });
+    }
+
+    const collected: T3ThreadItem[] = Array.isArray(first?.items)
+      ? [...first.items]
+      : [];
+    let latestThread = first.thread;
+    let cursor = first.nextPosition ?? null;
+    const earlierPosition = first.earlierPosition ?? null;
+
+    for (let page = 1; page < maxPages; page++) {
+      const targetTotal = latestThread?.itemCount ?? totalCount;
+      if (
+        cursor === null ||
+        (targetTotal > 0 && cursor >= targetTotal - 1)
+      ) {
+        break;
+      }
+      const nextPage = await this.mcp.callTool<T3ThreadReadResult>(
+        't3_thread_read',
+        {
+          threadId,
+          view,
+          limit,
+          maxCharsPerItem,
+          afterPosition: cursor,
+        }
+      );
+      if (nextPage?.thread) {
+        latestThread = nextPage.thread;
+      }
+      const pageItems = Array.isArray(nextPage?.items) ? nextPage.items : [];
+      if (pageItems.length === 0) {
+        break;
+      }
+      collected.push(...pageItems);
+      const nextCursor = nextPage?.nextPosition ?? null;
+      if (nextCursor === null || nextCursor <= cursor) {
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    return {
+      thread: latestThread,
+      items: collected,
+      earlierPosition,
+      nextPosition: cursor,
+    };
+  }
+
   async refreshActiveThread(silent = true): Promise<void> {
     const threadId = this.activeThreadId;
     if (!threadId || this.viewerRefreshInFlight) {
@@ -509,27 +725,67 @@ export class T3Controller implements vscode.Disposable {
     }
     this.viewerRefreshInFlight = true;
     try {
-      const data = await this.mcp.callTool<T3ThreadReadResult>(
-        't3_thread_read',
-        {
-          threadId,
-          view: this.viewMode,
-          limit: 50,
-          maxCharsPerItem: 20000,
-        }
-      );
+      const knownItemCount =
+        this.activeThreadDetail?.thread?.threadId === threadId
+          ? this.activeThreadDetail.thread.itemCount ?? 0
+          : this.threads.find((t) => t.threadId === threadId)?.itemCount ?? 0;
+
+      const [msgRes, actRes] = await Promise.all([
+        this.fetchTailPages(threadId, 'messages', knownItemCount, 120, 50, 20000, 3),
+        this.fetchTailPages(threadId, 'activity', knownItemCount, 80, 80, 1200, 3),
+      ]);
+
       if (this.activeThreadId !== threadId) {
         return;
       }
+
+      const latestThread = actRes.thread ?? msgRes.thread;
+      const mergedItems = mergeThreadItems(msgRes.items, actRes.items);
+      const repoRoot = this.resolveThreadRepoRoot(latestThread);
+      const extracted = extractRunFileChanges(mergedItems, repoRoot);
+      const enrichedAll = await getRepoFileDiffs(repoRoot, extracted.all, 180);
+
+      if (this.activeThreadId !== threadId) {
+        return;
+      }
+
+      const enrichedByPath = new Map<string, T3ChangedFile>();
+      for (const f of enrichedAll) {
+        enrichedByPath.set(f.path, f);
+      }
+
+      const nextRunChanges: Record<string, T3ChangedFile[]> = {};
+      for (const [runId, files] of Object.entries(extracted.byRun)) {
+        nextRunChanges[runId] = files.map((f) => {
+          const enriched = enrichedByPath.get(f.path);
+          return enriched
+            ? {
+                ...f,
+                additions: f.additions ?? enriched.additions,
+                deletions: f.deletions ?? enriched.deletions,
+                diff: enriched.diff ?? f.diff,
+                diffTruncated: enriched.diffTruncated ?? f.diffTruncated,
+              }
+            : f;
+        });
+      }
+
       this.lastViewerError = null;
-      this.activeThreadDetail = data;
-      const items = Array.isArray(data?.items) ? data.items : [];
-      if (this.optimisticMessage && this.isOptimisticPresent(items)) {
+      this.activeThreadDetail = {
+        thread: latestThread,
+        items: mergedItems,
+        earlierPosition: msgRes.earlierPosition ?? actRes.earlierPosition ?? null,
+        nextPosition: actRes.nextPosition ?? msgRes.nextPosition ?? null,
+      };
+      this.runChanges = nextRunChanges;
+      this.threadChangedFiles = enrichedAll;
+
+      if (this.optimisticMessage && this.isOptimisticPresent(mergedItems)) {
         this.optimisticMessage = null;
       }
 
       if (this.awaitingReply) {
-        const status = data?.thread?.status;
+        const status = latestThread?.status;
         if (
           status === 'failed' ||
           status === 'waiting' ||
@@ -537,7 +793,7 @@ export class T3Controller implements vscode.Disposable {
         ) {
           this.awaitingReply = false;
         } else if (status && !ACTIVE_STATUSES.has(status)) {
-          const lastItem = items[items.length - 1];
+          const lastItem = mergedItems[mergedItems.length - 1];
           if (
             lastItem &&
             lastItem.type === 'assistant_message' &&
@@ -578,10 +834,15 @@ export class T3Controller implements vscode.Disposable {
     }
     const switching = this.activeThreadId !== threadId;
     this.activeThreadId = threadId;
+    if (this.viewMode === 'threads') {
+      this.viewMode = 'messages';
+    }
     await this.context.globalState.update(KEY_ACTIVE_THREAD, threadId);
 
     if (switching) {
       this.activeThreadDetail = null;
+      this.runChanges = {};
+      this.threadChangedFiles = [];
       this.optimisticMessage = null;
       this.awaitingReply = false;
       this.lastViewerError = null;
@@ -597,11 +858,7 @@ export class T3Controller implements vscode.Disposable {
   }
 
   async toggleActivityView(): Promise<void> {
-    this.viewMode = this.viewMode === 'messages' ? 'activity' : 'messages';
-    this.notifyStateChanged();
-    if (this.activeThreadId) {
-      await this.refreshActiveThread(true);
-    }
+    await this.setViewMode(this.viewMode === 'activity' ? 'messages' : 'activity');
   }
 
   private async ensureConnectedOrPrompt(): Promise<boolean> {
@@ -635,10 +892,15 @@ export class T3Controller implements vscode.Disposable {
         : 0;
     const switching = this.activeThreadId !== threadId;
     this.activeThreadId = threadId;
+    if (this.viewMode === 'threads') {
+      this.viewMode = 'messages';
+    }
     await this.context.globalState.update(KEY_ACTIVE_THREAD, threadId);
 
     if (switching) {
       this.activeThreadDetail = null;
+      this.runChanges = {};
+      this.threadChangedFiles = [];
     }
     this.optimisticMessage = {
       text: message,
@@ -774,8 +1036,13 @@ export class T3Controller implements vscode.Disposable {
       const newId = data?.threadId || data?.thread?.threadId || null;
       if (newId) {
         this.activeThreadId = newId;
+        if (this.viewMode === 'threads') {
+          this.viewMode = 'messages';
+        }
         await this.context.globalState.update(KEY_ACTIVE_THREAD, newId);
         this.activeThreadDetail = null;
+        this.runChanges = {};
+        this.threadChangedFiles = [];
         this.optimisticMessage = {
           text: message,
           sentAt: Date.now(),
@@ -943,52 +1210,25 @@ export class T3Controller implements vscode.Disposable {
     message: string
   ): Promise<void> {
     await this.refreshThreads(true);
-    const sorted = this.sortThreadsForWorkspace(this.threads);
-
-    type DestItem = vscode.QuickPickItem & {
-      entryKind: 'current' | 'new' | 'thread';
-      threadId?: string;
-    };
-    const items: DestItem[] = [];
-
-    if (this.activeThreadId) {
-      items.push({
-        entryKind: 'current',
-        threadId: this.activeThreadId,
-        label: `$(zap) Chat actual: ${truncateText(
-          this.findThreadTitle(this.activeThreadId),
-          46
-        )}`,
-        description: 'Continuar hilo abierto en la barra lateral',
-      });
-    }
-
-    items.push({
-      entryKind: 'new',
-      label: `$(add) Nuevo hilo: ${truncateText(autoNewTitle, 50)}`,
-      description: 'Crear conversación nueva con este contexto',
-    });
-
-    for (const t of sorted) {
-      if (t.threadId === this.activeThreadId) {
-        continue;
-      }
-      const proj = this.projectNameFor(t.projectId);
-      const age = formatAge(t.updatedAt);
-      const title = truncateText(t.title || t.threadId, 52);
-      items.push({
-        entryKind: 'thread',
-        threadId: t.threadId,
-        label: `${statusCodicon(t.status)} [${proj}] ${title}`,
-        description: [t.status, age].filter(Boolean).join(' · '),
-        detail: t.branch ? `rama: ${t.branch}` : undefined,
-      });
-    }
-
-    const picked = await vscode.window.showQuickPick(items, {
+    const picked = await showGroupedThreadPicker({
       title: `${titleLabel} → destino T3`,
       placeHolder: 'Elige el chat destino o crea un hilo nuevo…',
-      matchOnDescription: true,
+      grouped: this.getGroupedThreads(),
+      projects: this.projects,
+      activeThreadId: this.activeThreadId,
+      includeCurrentOption: this.activeThreadId
+        ? {
+            threadId: this.activeThreadId,
+            title: `$(zap) Chat actual: ${truncateText(
+              this.findThreadTitle(this.activeThreadId),
+              46
+            )}`,
+          }
+        : null,
+      includeNewOption: true,
+      newOptionLabel: `$(add) Nuevo hilo: ${truncateText(autoNewTitle, 50)}`,
+      newOptionDescription: 'Crear conversación nueva con este contexto',
+      onToggleSettle: (tid, settled) => this.toggleSettleThread(tid, settled),
     });
     if (!picked) {
       return;
@@ -1103,41 +1343,16 @@ export class T3Controller implements vscode.Disposable {
     }
 
     await this.refreshThreads(true);
-    const sorted = this.sortThreadsForWorkspace(this.threads);
-
-    type ThreadPickItem = vscode.QuickPickItem & {
-      entryKind: 'new' | 'thread';
-      threadId?: string;
-    };
-
-    const items: ThreadPickItem[] = [
-      {
-        entryKind: 'new',
-        label: '$(add) + Nuevo hilo',
-        description: 'Crear una nueva conversación en T3 Code',
-      },
-      ...sorted.map((t) => {
-        const proj = this.projectNameFor(t.projectId);
-        const age = formatAge(t.updatedAt);
-        const activeStar = t.threadId === this.activeThreadId ? '★ ' : '';
-        return {
-          entryKind: 'thread' as const,
-          threadId: t.threadId,
-          label: `${statusCodicon(t.status)} ${activeStar}${truncateText(
-            t.title || t.threadId,
-            56
-          )}`,
-          description: [proj, t.model || '', age].filter(Boolean).join(' · '),
-          detail: t.branch ? `rama: ${t.branch} · ${t.status}` : t.status,
-        };
-      }),
-    ];
-
-    const picked = await vscode.window.showQuickPick(items, {
+    const picked = await showGroupedThreadPicker({
       title: 'Hilos de T3 Code',
       placeHolder: 'Selecciona un chat o crea uno nuevo…',
-      matchOnDescription: true,
-      matchOnDetail: true,
+      grouped: this.getGroupedThreads(),
+      projects: this.projects,
+      activeThreadId: this.activeThreadId,
+      includeNewOption: true,
+      newOptionLabel: '$(add) + Nuevo hilo',
+      newOptionDescription: 'Crear una nueva conversación en T3 Code',
+      onToggleSettle: (tid, settled) => this.toggleSettleThread(tid, settled),
     });
     if (!picked) {
       return;
@@ -1176,52 +1391,48 @@ export class T3Controller implements vscode.Disposable {
       return;
     }
 
-    const currentThreadModel = this.activeThreadDetail?.thread?.model;
-    const currentDefault = this.defaultModel?.model;
-
-    type ModelItem = vscode.QuickPickItem & {
-      isAuto?: boolean;
-      selection?: T3ModelSelection;
-    };
-
-    const items: ModelItem[] = [];
-    if (!forCurrentThread || !this.activeThreadId) {
-      items.push({
-        isAuto: true,
-        label: `${!currentDefault ? '$(check) ' : ''}Auto`,
-        description: 'Usar modelo del proyecto o último chat',
-      });
-    }
-
-    for (const p of caps.providers) {
-      if (!isProviderEnabled(p)) {
-        continue;
-      }
-      const pName = sanitizeInline(p.displayName || p.providerInstanceId);
-      for (const m of p.models) {
-        const isCurrent = forCurrentThread && this.activeThreadId
-          ? currentThreadModel === m.id
-          : currentDefault === m.id;
-        const mLabel = sanitizeInline(m.label || m.id);
-        items.push({
-          label: `${isCurrent ? '$(check) ' : '$(sparkle) '}[${pName}] ${mLabel}`,
-          description: m.label && m.label !== m.id ? m.id : p.providerInstanceId,
-          selection: {
-            provider: p.driverKind || p.providerInstanceId,
-            instanceId: p.providerInstanceId,
-            model: m.id,
-          },
-        });
-      }
-    }
-
-    const picked = await vscode.window.showQuickPick(items, {
-      title:
-        forCurrentThread && this.activeThreadId
-          ? 'Modelo para el hilo actual'
-          : 'Modelo por defecto para nuevos hilos T3',
-      placeHolder: 'Selecciona un modelo…',
-      matchOnDescription: true,
+    const useThreadTarget = forCurrentThread && Boolean(this.activeThreadId);
+    const currentThread = this.activeThreadDetail?.thread;
+    const picked = await showFavoriteModelPicker({
+      title: useThreadTarget
+        ? 'Modelo para el hilo actual'
+        : 'Modelo por defecto para nuevos hilos T3',
+      capabilities: caps,
+      favorites: this.favoriteModels,
+      currentModelId: useThreadTarget
+        ? currentThread?.model
+        : this.defaultModel?.model,
+      currentInstanceId: useThreadTarget
+        ? currentThread?.providerInstanceId
+        : this.defaultModel?.instanceId,
+      includeAutoOption: !useThreadTarget,
+      onToggleFavorite: async (target) => {
+        const res = toggleFavorite(
+          this.favoriteModels,
+          this.removedFavoriteKeys,
+          target
+        );
+        this.favoriteModels = res.favorites;
+        this.removedFavoriteKeys = res.removedKeys;
+        await this.context.globalState.update(
+          KEY_FAVORITE_MODELS,
+          res.favorites
+        );
+        await this.context.globalState.update(
+          KEY_REMOVED_FAVORITES,
+          res.removedKeys
+        );
+        this.notifyStateChanged();
+        return res.favorites;
+      },
+      onSyncFromT3: async () => {
+        const synced = await this.loadFavorites(true);
+        void vscode.window.setStatusBarMessage(
+          'T3 Code: favoritos sincronizados',
+          2200
+        );
+        return synced;
+      },
     });
     if (!picked) {
       return;
@@ -1239,7 +1450,7 @@ export class T3Controller implements vscode.Disposable {
       return;
     }
 
-    if (forCurrentThread && this.activeThreadId) {
+    if (useThreadTarget && this.activeThreadId) {
       try {
         await this.mcp.callTool('t3_thread_configure', {
           threadId: this.activeThreadId,
@@ -1624,6 +1835,8 @@ export class T3Controller implements vscode.Disposable {
     await this.mcp.logout();
     this.threads = [];
     this.activeThreadDetail = null;
+    this.runChanges = {};
+    this.threadChangedFiles = [];
     this.optimisticMessage = null;
     this.awaitingReply = false;
     this.stopPollTimer();
