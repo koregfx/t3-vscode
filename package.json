@@ -1,0 +1,316 @@
+{
+  "name": "t3-vscode-quick",
+  "displayName": "T3 Code",
+  "description": "Acciones rápidas y chat lateral estilo Copilot para T3 Code sobre MCP oficial.",
+  "version": "0.1.0",
+  "publisher": "kore",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
+  "categories": [
+    "AI",
+    "Chat",
+    "Other"
+  ],
+  "icon": "media/t3-logo.png",
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/unit.test.mjs",
+    "package": "npm run build && npx vsce package --no-dependencies --allow-missing-repository"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "t3-code",
+          "title": "T3 Code",
+          "icon": "media/t3-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "t3-code": [
+        {
+          "type": "webview",
+          "id": "t3Code.chatView",
+          "name": "Chat T3 Code",
+          "contextualTitle": "T3 Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "t3Code.quickAction",
+        "title": "Acción rápida sobre selección/archivo",
+        "category": "T3 Code",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "t3Code.runSpecificQuickAction",
+        "title": "Ejecutar acción rápida específica",
+        "category": "T3 Code"
+      },
+      {
+        "command": "t3Code.focusChat",
+        "title": "Abrir chat lateral",
+        "category": "T3 Code",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "t3Code.pickThread",
+        "title": "Cambiar / listar hilos",
+        "category": "T3 Code",
+        "icon": "$(list-selection)"
+      },
+      {
+        "command": "t3Code.newThread",
+        "title": "Nuevo hilo",
+        "category": "T3 Code",
+        "icon": "$(add)"
+      },
+      {
+        "command": "t3Code.sendSelection",
+        "title": "Enviar selección al chat",
+        "category": "T3 Code",
+        "icon": "$(send)"
+      },
+      {
+        "command": "t3Code.attachSelection",
+        "title": "Adjuntar selección al compositor",
+        "category": "T3 Code",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "t3Code.pickModel",
+        "title": "Cambiar modelo",
+        "category": "T3 Code",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "t3Code.toggleActivityView",
+        "title": "Alternar vista Chat / Actividad",
+        "category": "T3 Code",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "t3Code.refresh",
+        "title": "Recargar hilos y chat",
+        "category": "T3 Code",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "t3Code.interruptThread",
+        "title": "Detener hilo actual",
+        "category": "T3 Code",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "t3Code.openInBrowser",
+        "title": "Abrir hilo en T3 Web",
+        "category": "T3 Code",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "t3Code.setup",
+        "title": "Configurar conexión MCP",
+        "category": "T3 Code",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "t3Code.login",
+        "title": "Iniciar sesión (OAuth 2.1)",
+        "category": "T3 Code",
+        "icon": "$(account)"
+      },
+      {
+        "command": "t3Code.setToken",
+        "title": "Configurar Bearer Token",
+        "category": "T3 Code",
+        "icon": "$(key)"
+      },
+      {
+        "command": "t3Code.logout",
+        "title": "Cerrar sesión",
+        "category": "T3 Code",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "t3Code.status",
+        "title": "Ver estado de conexión",
+        "category": "T3 Code",
+        "icon": "$(info)"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "t3Code.editorSubmenu",
+        "label": "T3 Code",
+        "icon": "$(zap)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "t3Code.newThread",
+          "when": "view == t3Code.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "t3Code.pickThread",
+          "when": "view == t3Code.chatView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "t3Code.toggleActivityView",
+          "when": "view == t3Code.chatView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "t3Code.refresh",
+          "when": "view == t3Code.chatView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "t3Code.openInBrowser",
+          "when": "view == t3Code.chatView",
+          "group": "navigation@5"
+        },
+        {
+          "command": "t3Code.pickModel",
+          "when": "view == t3Code.chatView",
+          "group": "1_config@1"
+        },
+        {
+          "command": "t3Code.setup",
+          "when": "view == t3Code.chatView",
+          "group": "1_config@2"
+        },
+        {
+          "command": "t3Code.status",
+          "when": "view == t3Code.chatView",
+          "group": "1_config@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "submenu": "t3Code.editorSubmenu",
+          "group": "1_modification"
+        }
+      ],
+      "t3Code.editorSubmenu": [
+        {
+          "command": "t3Code.quickAction",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "t3Code.sendSelection",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "t3Code.attachSelection",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "t3Code.newThread",
+          "group": "2_threads@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "t3Code.runSpecificQuickAction",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "t3Code.quickAction",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "t3Code.focusChat",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l"
+      },
+      {
+        "command": "t3Code.sendSelection",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "t3Code.newThread",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n"
+      }
+    ],
+    "configuration": {
+      "title": "T3 Code",
+      "properties": {
+        "t3Code.mcpUrl": {
+          "type": "string",
+          "default": "",
+          "description": "URL del endpoint MCP oficial de T3 Code (p. ej. https://.../mcp). Si está vacía, puede reutilizar la de Neovim."
+        },
+        "t3Code.importNeovimAuth": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reutilizar automáticamente la configuración y sesión OAuth de ~/.config/t3-nvim si VS Code no tiene credenciales propias."
+        },
+        "t3Code.pollIntervalMs": {
+          "type": "number",
+          "default": 15000,
+          "minimum": 5000,
+          "description": "Intervalo en milisegundos para actualizar en segundo plano el estado de los hilos."
+        },
+        "t3Code.customQuickActions": {
+          "type": "array",
+          "default": [],
+          "description": "Acciones rápidas personalizadas que se añaden al menú antes de 'Instrucción personalizada...'.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "prompt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string",
+                "description": "Nombre de Codicon opcional (por defecto 'sparkle')."
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

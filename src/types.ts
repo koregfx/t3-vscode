@@ -1,0 +1,175 @@
+export type ThreadStatus =
+  | 'running'
+  | 'starting'
+  | 'preparing'
+  | 'queued'
+  | 'waiting'
+  | 'completed'
+  | 'failed'
+  | 'idle'
+  | 'interrupted'
+  | 'cancelled'
+  | 'rolled_back'
+  | string;
+
+export interface T3ModelSelection {
+  model: string;
+  instanceId?: string;
+  provider?: string;
+  options?: Record<string, unknown>;
+}
+
+export interface T3ThreadSummary {
+  threadId: string;
+  projectId?: string | null;
+  title?: string | null;
+  link?: string | null;
+  status: ThreadStatus;
+  providerInstanceId?: string | null;
+  model?: string | null;
+  branch?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+  pinned?: boolean;
+  settled?: boolean;
+  itemCount?: number;
+  pendingRequestCount?: number;
+}
+
+export interface T3ThreadItem {
+  position: number;
+  itemId: string;
+  runId?: string | null;
+  type:
+    | 'user_message'
+    | 'assistant_message'
+    | 'reasoning'
+    | 'command_execution'
+    | 'file_change'
+    | 'checkpoint'
+    | string;
+  status?: string | null;
+  title?: string | null;
+  text?: string | null;
+  textTruncated?: boolean;
+  nextTextOffset?: number | null;
+  updatedAt?: string | null;
+}
+
+export interface T3ThreadReadResult {
+  thread: T3ThreadSummary;
+  items: T3ThreadItem[];
+  earlierPosition?: number | null;
+  nextPosition?: number | null;
+}
+
+export interface T3Project {
+  id: string;
+  title?: string | null;
+  workspaceRoot?: string | null;
+  defaultModelSelection?: T3ModelSelection | null;
+}
+
+export interface T3CapabilityModelOption {
+  id: string;
+  values?: string[];
+  default?: string;
+}
+
+export interface T3CapabilityModel {
+  id: string;
+  label?: string;
+  options?: T3CapabilityModelOption[];
+}
+
+export interface T3CapabilityProvider {
+  providerInstanceId: string;
+  driverKind?: string;
+  displayName?: string;
+  constraints?: string[];
+  models: T3CapabilityModel[];
+}
+
+export interface T3Capabilities {
+  providers: T3CapabilityProvider[];
+}
+
+export interface QuickActionDef {
+  id: string;
+  codicon: string;
+  label: string;
+  prompt?: string;
+  custom?: boolean;
+}
+
+export interface SelectionContext {
+  filepath: string;
+  relativePath: string;
+  startLine: number;
+  endLine: number;
+  languageId: string;
+  text: string;
+  diagnosticsText?: string;
+}
+
+export interface ComposerAttachment {
+  id: string;
+  label: string;
+  context: SelectionContext;
+}
+
+export interface ConnectionStatus {
+  configured: boolean;
+  authenticated: boolean;
+  authMode: 'oauth' | 'token' | 'env' | 'none';
+  source: 'vscode' | 'nvim' | 'env' | 'none';
+  url: string | null;
+  expired: boolean;
+  hasRefreshToken: boolean;
+  authError: string | null;
+}
+
+export interface ChatViewStatePayload {
+  connection: ConnectionStatus;
+  activeThreadId: string | null;
+  viewMode: 'messages' | 'activity';
+  thread: T3ThreadSummary | null;
+  items: T3ThreadItem[];
+  earlierPosition: number | null;
+  recentThreads: T3ThreadSummary[];
+  projects: Record<string, T3Project>;
+  attachments: ComposerAttachment[];
+  optimisticMessage: { text: string; sentAt: number } | null;
+  awaitingReply: boolean;
+  defaultModel: T3ModelSelection | null;
+  error: string | null;
+}
+
+export type WebviewToExtMessage =
+  | { type: 'ready' }
+  | { type: 'send'; text: string }
+  | { type: 'pickThread' }
+  | { type: 'selectThread'; threadId: string }
+  | { type: 'newThread' }
+  | { type: 'attachSelection' }
+  | { type: 'removeAttachment'; id: string }
+  | { type: 'quickAction' }
+  | { type: 'pickModel' }
+  | { type: 'toggleView' }
+  | { type: 'refresh' }
+  | { type: 'interrupt' }
+  | { type: 'handlePending' }
+  | { type: 'openInBrowser' }
+  | { type: 'setup' }
+  | { type: 'login' }
+  | { type: 'setToken' }
+  | { type: 'openFile'; file: string; line?: number }
+  | { type: 'openUrl'; url: string }
+  | { type: 'copyCode'; code: string }
+  | { type: 'insertCode'; code: string };
+
+export type ExtToWebviewMessage =
+  | { type: 'state'; payload: ChatViewStatePayload }
+  | { type: 'focusComposer' }
+  | { type: 'clearComposer' }
+  | { type: 'toast'; level: 'info' | 'warn' | 'error'; message: string };
