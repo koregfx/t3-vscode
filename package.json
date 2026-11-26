@@ -5,6 +5,14 @@
   "version": "0.2.0",
   "publisher": "kore",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/koregfx/t3-vscode.git"
+  },
+  "homepage": "https://github.com/koregfx/t3-vscode#readme",
+  "bugs": {
+    "url": "https://github.com/koregfx/t3-vscode/issues"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
